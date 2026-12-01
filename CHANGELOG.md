@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 (2026-12-02)
+
+Scheduler changes for long-running and streaming use, and corrected statements on reproducibility (issues #2 to #7).
 
 - `Scheduler.submit` is thread-safe and may be called while `run` is running; such tasks start in the current batch as soon as `max_active` allows (#4). `run` returns every task that finished during the call, `run(on_result=...)` receives each `TaskResult` as its task finishes, and `run(until=event)` keeps serving while idle until `event` is set.
 - `Scheduler(round_timeout=...)` starts a round once its first request has waited that many seconds, and later rounds do not wait for the tasks that missed it until they submit again, so a task doing slow Python work between evaluations, or a hung task, no longer holds back the others (#5). `Scheduler.waiting_on()` lists the running tasks without a pending request and the time since each last received a result.
