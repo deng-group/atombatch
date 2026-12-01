@@ -55,6 +55,24 @@ Three conclusions follow from these numbers.
 - The time outside the model call is now 0.1 to 0.25 ms per evaluation, 6 to 22 % of the GPU runs. Most of it is ASE's own per-step work (see below), and on fast GPUs it still sets the limit for small cells.
 - On the CPU, the gain depends on the model and on the batch size. The single-core Symmetrix build is compute-bound and gains nothing. MACE through TorchSim with 8 threads gained about 1.6 times at 16 to 32 structures per call and lost at 64 and above, so `max_active=16` gave a 1.8x speedup where `max_active=64` gave a slowdown. On a CPU, measure before choosing `max_active`.
 
+### FP64 MD on an NVIDIA RTX 5090 (contributed)
+
+Measured by a user ([issue #7](https://github.com/deng-group/atombatch/issues/7)) with atombatch 0.1.3 and Symmetrix-XL 0.1.1 (`cuda12-sm120`) on one RTX 5090 (32 GB): a fine-tuned multihead MACE (MACE-MH-1 architecture, one head) in FP64, on 104- to 107-atom cells of an Al metal-organic framework. Each trajectory ran ASE Langevin MD (1 fs, 300 K, `FixCom`, forces only) for 200 untimed and 2,000 timed steps. The baseline ran one Symmetrix calculator per process, all processes on the same card; atombatch ran N tasks in one process with `max_active = N`.
+
+| mode, trajectories | ns/day per card | s/step per trajectory | GPU memory |
+| --- | --- | --- | --- |
+| processes, 1 | 4.35 | 0.0199 | - |
+| processes, 2 | 4.68 | 0.0367 | - |
+| processes, 4 | 4.92 | 0.0700 | - |
+| atombatch, 1 | 4.37 | 0.0198 | 1070 MiB |
+| atombatch, 2 | 6.23 | 0.0277 | 1162 MiB |
+| atombatch, 4 | 7.53 | 0.0459 | 1332 MiB |
+| atombatch, 8 | 8.93 | 0.0774 | 1696 MiB |
+| atombatch, 16 | 9.54 | 0.1449 | 2224 MiB |
+| atombatch, 32 | 10.25 | 0.2698 | 3062 MiB |
+
+Batching 32 trajectories, about 3,400 atoms per call, gave 2.4 times the throughput of one trajectory and 2.1 times that of the best separate-process run, although FP64 makes the evaluation compute-bound on this card; separate processes gained only 13 % from one to four. Batched results agreed with the Symmetrix calculator to 2.3e-13 eV and 1.9e-14 eV/Å.
+
 ### Large structures with Symmetrix
 
 Joining structures into one graph pays off for small cells, but for large ones the host-side work of the joined graph grows with the number of edges: the edge vectors are built on the host and uploaded, and the stresses are reduced on the host from the per-edge forces, which Symmetrix-XL 0.1.1 has to copy back from the device. Symmetrix's own calculator instead keeps the neighbor graph on the device and uploads only the positions. Structures with at least 1000 atoms (`native_atoms` of {class}`~atombatch.SymmetrixBackend`) are therefore evaluated one at a time on Symmetrix's prepared-geometry path, with the neighbor cache of their trajectory, and their results equal the Symmetrix calculator's bit for bit.
@@ -105,7 +123,7 @@ Inside a batched Symmetrix call, building neighbor lists on the CPU took about 4
 
 With the cache in place, a 64-relaxation run built neighbor lists only once per trajectory (0.04 s in total on the M1 Max), so a faster neighbor-list library would gain almost nothing. The remaining cost was updating the cached edges at every step: Symmetrix recomputes the edge vectors and lengths of about 3800 edges per 40-atom cell in several NumPy passes, about 200 us per structure. atombatch lets Symmetrix decide whether to reuse or rebuild the cache and computes the edge geometry itself in one loop compiled with Numba (`atombatch.backends._edges`), which takes 74 us per structure. The loop performs the same floating-point operations in the same order as Symmetrix, without fused multiply-adds, so its edges are identical bit for bit; the tests check this over reused, rebuilt, and cell-reset caches. Without Numba, a NumPy version with the same results is used. This reduced the batched relaxations from 4.3 to 3.5 s on the M1 Max and from 2.0 to 1.8 s on the RTX 4090 (FP32). Finally, the graph is passed to Symmetrix as contiguous `int32` arrays, which its bindings accept without copying; Python lists of the roughly 250,000 neighbor types per call had been converted element by element. On the RTX 4090 this reduced the FP32 relaxations from 1.8 to 1.6 s.
 
-{attr}`~atombatch.Scheduler.batch_log` records every call as `(model, structures, atoms)` and is the first thing to check: it shows whether batches are as large as intended.
+{attr}`~atombatch.Scheduler.batch_log` records the most recent calls (100,000 by default) as `(model, structures, atoms)` and is the first thing to check: it shows whether batches are as large as intended. {attr}`~atombatch.Scheduler.batch_totals` counts the calls, structures, and atoms of each model over the whole run.
 
 ## Settings
 

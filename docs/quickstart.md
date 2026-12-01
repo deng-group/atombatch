@@ -62,7 +62,7 @@ scheduler.submit(
 results = scheduler.run()
 for result in results:
     print(result.name, result.ok)
-print(scheduler.batch_log[:3])
+print(list(scheduler.batch_log)[:3])
 ```
 
 All five tasks run at once. Each round, the scheduler collects the structures that the tasks are waiting on and evaluates them together. {attr}`~atombatch.Scheduler.batch_log` records each call as `(model, structures, atoms)`:
@@ -88,4 +88,4 @@ Input structures are copied, so the structures passed to the tasks are not modif
 
 ## Equivalence with independent runs
 
-A batched task receives exactly the energies and forces it requested, evaluated at exactly the positions and cell it requested. Optimizers and integrators therefore take the same steps as in an independent ASE run. The test suite checks step counts and final positions against independent runs for FIRE, BFGS, BFGSLineSearch, cell filters, NEB with and without climbing image, and velocity Verlet and Langevin dynamics.
+A batched task receives the energies and forces it requested, evaluated at exactly the positions and cell it requested. Optimizers and integrators therefore take the same steps as in an independent ASE run, with results equal to rounding (see [reproducibility](design.md#reproducibility)). The test suite checks step counts and final positions against independent runs for FIRE, BFGS, BFGSLineSearch, cell filters, NEB with and without climbing image, and velocity Verlet and Langevin dynamics.

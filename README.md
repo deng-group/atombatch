@@ -2,7 +2,7 @@
 
 # atombatch
 
-atombatch batches the energy and force evaluations of many independent ASE tasks into shared model calls. Relaxations, NEB bands, molecular dynamics, phonon displacements, and Monte Carlo trials run their ordinary, unmodified ASE code. The pending requests of all running tasks are evaluated together in one batched call per model, and each task receives exactly the result it would get from an independent run.
+atombatch batches the energy and force evaluations of many independent ASE tasks into shared model calls. Relaxations, NEB bands, molecular dynamics, phonon displacements, and Monte Carlo trials run their ordinary, unmodified ASE code. The pending requests of all running tasks are evaluated together in one batched call per model, and each task receives the result it would get from an independent run, to floating-point rounding.
 
 A machine-learned interatomic potential evaluated on one small structure leaves a GPU mostly idle, because each call pays a fixed cost for kernel launches, synchronization, and host bookkeeping. Batching amortizes that cost. For 64 FIRE relaxations of 40-atom SrTiO3 cells, with identical step counts to a sequential ASE loop:
 
@@ -140,7 +140,7 @@ For 28 cell relaxations with Symmetrix on an M1 Max, the batched jobs ran 2.4 ti
   - Custom workflows call `context.evaluate(structures)` from any task function.
 - Scheduling: finished tasks are replaced from a queue (`max_active`) so that batches stay full, and calls are split at a per-model atom budget (`max_atoms`).
 - Models: several models in one run, batched per model. Symmetrix-XL from 0.1.1 is batched natively, TorchSim models in one model call, and user functions with the signature `evaluate(structures, properties)` connect any model with its own batched inference.
-- Results are the same as running each task independently, because each task receives exactly the energies and forces it requested. The tests check this against independent ASE runs and against each model's own ASE calculator.
+- Results are those of running each task independently, because each request is evaluated at exactly the state its task asked for. They agree to floating-point rounding; where the model reduces forces in parallel (several CPU threads or a GPU), the last bits vary between calls, also for the model's own ASE calculator, and can depend on the other structures in a batch. The tests check results against independent ASE runs and against each model's own ASE calculator.
 
 ## Related work
 
