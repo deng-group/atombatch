@@ -124,7 +124,7 @@ def main():
     for result in results:
         if not result.ok:
             raise result.error
-    calls = len(scheduler.batch_log)
+    calls = scheduler.batch_totals["mace"]["calls"]
     largest = max(size for _, size, _ in scheduler.batch_log)
     print(
         f"{len(results)} NEB bands in {seconds:.1f} s, {calls} batched calls of up to {largest} images\n"

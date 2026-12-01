@@ -97,10 +97,10 @@ def main():
     for result in results:
         if not result.ok:
             raise result.error
-    atom_steps = sum(atoms for _, _, atoms in scheduler.batch_log)
+    atom_steps = scheduler.batch_totals["mace"]["atoms"]
     print(
         f"{len(results)} trajectories x {STEPS} steps in {seconds:.1f} s "
-        f"({len(scheduler.batch_log)} batched calls, "
+        f"({scheduler.batch_totals['mace']['calls']} batched calls, "
         f"{1e6 * seconds / atom_steps:.1f} us per atom-step)\n"
     )
 

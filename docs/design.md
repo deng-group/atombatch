@@ -20,7 +20,10 @@ Swap Monte Carlo evaluates one trial swap per replica per step, so the batch siz
 
 - A per-model budget in atoms or edges bounds each batched call; requests beyond the budget wait for the next round.
 - Finished tasks are replaced from the submission queue, so batches stay full instead of shrinking as relaxations converge.
-- Results are identical to independent runs, because every request is evaluated exactly at the state the task asked for.
+- Tasks can be submitted from any thread while `run` is active, and `run(until=..., on_result=...)` serves a stream of submissions and reports each result as its task finishes.
+- A round waits until every running task has a pending request, which maximizes the batch but lets Python work in one task delay the others. `round_timeout` starts a round once its first request has waited that long; `waiting_on()` reports the tasks a round waits for.
+- The context holds its calculators weakly, and the scheduler drops a task's Sources when it finishes, so per-trajectory backend state is released as soon as nothing uses it. `batch_log` keeps a bounded number of recent calls and `batch_totals` counts all of them.
+- Results equal those of independent runs to rounding, because every request is evaluated exactly at the state the task asked for (see [Reproducibility](#reproducibility)).
 
 ## Backends
 
@@ -31,6 +34,21 @@ A backend maps a list of ASE `Atoms` to a list of results (`energy`, `forces`, a
 - Function: a user callable with the backend signature, for models whose batched inference TorchSim does not wrap.
 - Generic ASE calculator: sequential evaluation behind the same interface. It provides scheduling and refill but no batching speedup. The ASE `Calculator` interface evaluates one `Atoms` per call, and periodic structures with different cells cannot be joined into one `Atoms`, so batching requires access below the calculator to the model's own batched input.
 - Further native backends (bypassing TorchSim) are added one at a time, each validated against that model's own ASE calculator.
+
+## Reproducibility
+
+Batched results agree with independent runs to floating-point rounding, and bit for bit when the model itself evaluates deterministically. The last bits of a model's forces vary from call to call when it reduces them in parallel: Symmetrix-XL with several OpenMP threads or on a GPU accumulates edge contributions in an order that changes between calls, also for its own ASE calculator. A structure's forces can then differ in their last bits (typically 1e-15 to 1e-14 eV/Å in FP64) with the other structures in its batch, so a batched MD trajectory is replayed bit for bit only with the same batch-mates, and in general not even then. The atomic energies are not affected.
+
+Measured in FP64 on 135-atom SrTiO{sub}`3` cells, one structure alone against the same structure inside a batch of 32, with MACE-MP-0b medium for Symmetrix-XL 0.1.1 on CPUs and MACE-OMat-0 medium otherwise:
+
+| Symmetrix-XL build | alone vs in batch | alone, call to call |
+| --- | --- | --- |
+| Linux CPU, 0.1.1, `OMP_NUM_THREADS=1` | bitwise equal | bitwise equal |
+| Linux CPU, 0.1.1, 16 threads | up to 9e-15 eV/Å | varies |
+| macOS CPU (M1 Max), 0.1.1 and 0.2 | bitwise equal | bitwise equal |
+| NVIDIA RTX 4090, 0.1.1 and 0.2 | up to 2.4e-14 eV/Å | up to 5e-15 eV/Å |
+
+For bitwise reproducible trajectories, run the model deterministically, for example Symmetrix on a CPU with `OMP_NUM_THREADS=1`; batched results are then bitwise independent of the batch-mates.
 
 ## Validation
 

@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from ase import units
 from ase.build import add_adsorbate, bulk, fcc100
 from ase.calculators.emt import EMT
 from ase.constraints import FixAtoms
@@ -62,7 +63,7 @@ def test_single_points_are_batched_and_exact():
 
     results = scheduler.run()
 
-    assert scheduler.batch_log == [("emt", 5, 5 * 32)]
+    assert list(scheduler.batch_log) == [("emt", 5, 5 * 32)]
     for result, atoms in zip(results, structures):
         assert result.ok
         reference = atoms.copy()
@@ -309,3 +310,192 @@ def test_molecular_dynamics_observers_receive_the_moving_atoms():
     # ASE calls observers before the first step and then every 5 steps.
     assert len(seen) == 3
     np.testing.assert_array_equal(seen[-1], result.value["atoms"].positions)
+
+
+# Long-running and streaming schedulers --------------------------------------
+
+
+def _verlet_task(atoms, steps, pause=0.0, interval=100, started=None):
+    """VelocityVerlet MD returning final positions; may pause in an observer."""
+    import time
+
+    def task(context):
+        image = atoms.copy()
+        image.calc = context.calculator()
+        dynamics = VelocityVerlet(image, 1 * units.fs)
+        if pause:
+            dynamics.attach(lambda: time.sleep(pause), interval=interval)
+        if started is not None:
+            started.set()
+        dynamics.run(steps)
+        return image.positions.copy()
+
+    return task
+
+
+def _independent_verlet(atoms, steps):
+    image = atoms.copy()
+    image.calc = EMT()
+    VelocityVerlet(image, 1 * units.fs).run(steps)
+    return image.positions
+
+
+def _moving(seed):
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True).repeat((2, 2, 2))
+    atoms.rattle(0.05, seed=seed)
+    MaxwellBoltzmannDistribution(
+        atoms, temperature_K=300, rng=np.random.default_rng(seed)
+    )
+    return atoms
+
+
+def test_batch_log_is_bounded_and_totals_count_every_call():
+    atoms = _moving(0)
+    bounded = _scheduler(batch_log=3)
+    bounded.submit(_verlet_task(atoms, 10), "emt")
+    bounded.run()
+    # One evaluation to start the MD and one per step.
+    assert len(bounded.batch_log) == 3
+    assert bounded.batch_totals == {
+        "emt": {"calls": 11, "structures": 11, "atoms": 11 * len(atoms)}
+    }
+
+    silent = _scheduler(batch_log=None)
+    silent.submit(_verlet_task(atoms, 10), "emt")
+    silent.run()
+    assert len(silent.batch_log) == 0
+    assert silent.batch_totals["emt"]["calls"] == 11
+
+
+def test_tasks_submitted_while_running_start_and_are_returned():
+    import threading
+
+    first, late = _moving(1), _moving(2)
+    scheduler = _scheduler(max_active=4)
+    started = threading.Event()
+    scheduler.submit(_verlet_task(first, 300, started=started), "emt", name="first")
+
+    def submit_late():
+        started.wait()
+        scheduler.submit(_verlet_task(late, 20), "emt", name="late")
+
+    submitter = threading.Thread(target=submit_late)
+    submitter.start()
+    reported = []
+    results = scheduler.run(on_result=lambda result: reported.append(result.name))
+    submitter.join()
+
+    assert [result.name for result in results] == ["first", "late"]
+    # The late task joined the running batch and finished first.
+    assert reported == ["late", "first"]
+    assert_same(results[0].value, _independent_verlet(first, 300))
+    assert_same(results[1].value, _independent_verlet(late, 20))
+
+
+def test_run_until_keeps_serving_submissions_until_stopped():
+    import threading
+
+    scheduler = _scheduler(max_active=2)
+    stop = threading.Event()
+    reported = []
+    returned = []
+    worker = threading.Thread(
+        target=lambda: returned.extend(
+            scheduler.run(until=stop, on_result=reported.append)
+        )
+    )
+    worker.start()
+    structures = [_moving(seed) for seed in range(3)]
+    for index, atoms in enumerate(structures):
+        scheduler.submit(_verlet_task(atoms, 15), "emt", name=f"job-{index}")
+        # The scheduler is idle between submissions and must keep waiting.
+        while len(reported) <= index:
+            worker.join(0.01)
+    assert worker.is_alive()
+    stop.set()
+    worker.join(5)
+
+    assert not worker.is_alive()
+    assert [result.name for result in returned] == ["job-0", "job-1", "job-2"]
+    for atoms, result in zip(structures, returned):
+        assert_same(result.value, _independent_verlet(atoms, 15))
+
+
+def test_round_timeout_keeps_a_slow_task_from_holding_back_the_others():
+    slow, fast = _moving(3), _moving(4)
+    timings = {}
+    for timeout in (None, 0.02):
+        scheduler = _scheduler(max_active=2, round_timeout=timeout)
+        order = []
+        scheduler.submit(_verlet_task(slow, 200, pause=0.3, interval=50), "emt")
+        scheduler.submit(_verlet_task(fast, 200), "emt")
+        results = scheduler.run(
+            on_result=lambda result, order=order: order.append(result.name)
+        )
+        timings[timeout] = order
+        assert_same(results[0].value, _independent_verlet(slow, 200))
+        assert_same(results[1].value, _independent_verlet(fast, 200))
+    # Without a timeout the fast task waits for every pause of the slow one and
+    # they finish together in lockstep; with it, the fast task finishes first.
+    assert timings[0.02] == ["task-1", "task-0"]
+
+
+def test_waiting_on_names_the_task_a_round_waits_for():
+    import threading
+    import time
+
+    scheduler = _scheduler(max_active=2)
+    scheduler.submit(_verlet_task(_moving(5), 60, pause=0.4, interval=20), "emt")
+    scheduler.submit(_verlet_task(_moving(6), 60), "emt")
+    seen = []
+
+    def probe():
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not seen:
+            for name, seconds in scheduler.waiting_on():
+                if seconds > 0.2:
+                    seen.append((name, seconds))
+            time.sleep(0.02)
+
+    prober = threading.Thread(target=probe)
+    prober.start()
+    scheduler.run()
+    prober.join()
+
+    assert seen and seen[0][0] == "task-0"
+
+
+def test_calculators_a_task_drops_release_their_sources():
+    import gc
+    import weakref
+
+    from atombatch import FunctionBackend
+    from atombatch.backends import SOURCE_KEY
+
+    sources = []
+
+    def model(structures, properties):
+        for atoms in structures:
+            sources.append(weakref.ref(atoms.info[SOURCE_KEY]))
+        return [
+            {"energy": 0.0, "forces": np.zeros((len(atoms), 3))} for atoms in structures
+        ]
+
+    def task(context):
+        atoms = bulk("Cu", cubic=True)
+        for step in range(30):
+            atoms.calc = context.calculator()
+            atoms.positions[0, 0] += 0.01
+            atoms.get_forces()
+        gc.collect()
+        return sum(reference() is not None for reference in sources)
+
+    scheduler = Scheduler()
+    scheduler.add_model("model", FunctionBackend(model))
+    scheduler.submit(task, "model")
+
+    (result,) = scheduler.run()
+
+    assert len(sources) == 30
+    # Only the calculator still attached to the atoms keeps its Source.
+    assert result.value == 1

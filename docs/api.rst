@@ -5,12 +5,18 @@ Scheduler
 ---------
 
 .. autoclass:: atombatch.Scheduler
-   :members: add_model, submit, run
+   :members: add_model, submit, run, waiting_on
 
    .. attribute:: batch_log
 
-      One entry ``(model, structures, atoms)`` for every batched call made by
-      :meth:`run`.
+      A :class:`collections.deque` with one entry ``(model, structures,
+      atoms)`` for each of the most recent batched calls (100,000 by
+      default, set by the ``batch_log`` argument).
+
+   .. attribute:: batch_totals
+
+      ``{model: {"calls": ..., "structures": ..., "atoms": ...}}``, counted
+      over every call the scheduler has made.
 
 .. autoclass:: atombatch.TaskContext
    :members: calculator, evaluate, linked_calculators

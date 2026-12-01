@@ -45,7 +45,7 @@ def test_evaluate_batches_independent_structures_in_one_call():
 
     (result,) = scheduler.run()
 
-    assert scheduler.batch_log == [("emt", 5, 5 * 32)]
+    assert list(scheduler.batch_log) == [("emt", 5, 5 * 32)]
     for values, atoms in zip(result.value, structures):
         reference = _emt(atoms)
         assert values["energy"] == reference.get_potential_energy()
@@ -61,7 +61,7 @@ def test_equation_of_state_matches_ase_fit():
 
     (result,) = scheduler.run()
 
-    assert scheduler.batch_log == [("emt", 9, 9)]
+    assert list(scheduler.batch_log) == [("emt", 9, 9)]
     volumes, energies = [], []
     for factor in scales:
         image = _emt(atoms)
@@ -125,7 +125,7 @@ def test_phonopy_force_constants_match_sequential_evaluation():
     (result,) = scheduler.run()
 
     assert result.ok, result.error
-    assert scheduler.batch_log == [("emt", 2, 64)]
+    assert list(scheduler.batch_log) == [("emt", 2, 64)]
     batched.produce_force_constants(show_drift=False)
     reference = phonon()
     reference.forces = _sequential_forces(reference.supercells_with_displacements)

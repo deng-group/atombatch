@@ -75,3 +75,49 @@ Some algorithms query several structures one after another within a single step.
 ## Errors
 
 An exception raised in a task is stored in {attr}`TaskResult.error <atombatch.TaskResult.error>` and does not stop other tasks. If a backend call fails, the exception is raised in every task whose requests were in that call.
+
+## Calculators inside a task
+
+{meth}`context.calculator() <atombatch.TaskContext.calculator>` returns a new calculator, and each calculator is one trajectory to the backend, which may keep per-trajectory state such as a Symmetrix neighbor list. The context holds its calculators weakly: a calculator the task no longer references is released together with that state. Still, take one calculator per trajectory and keep it for the whole run, so that the state is reused between steps.
+
+## Long-running schedulers
+
+A scheduler can serve tasks that arrive while it runs, such as runs fed from a cluster queue. {meth}`~atombatch.Scheduler.submit` may be called from any thread at any time, and a task submitted during {meth}`~atombatch.Scheduler.run` starts in the current batch as soon as `max_active` allows. `run(until=event)` keeps serving while idle until `event` is set, and `on_result` receives each {class}`~atombatch.TaskResult` as its task finishes:
+
+```python
+import threading
+
+from ase.build import bulk
+from ase.calculators.emt import EMT
+
+from atombatch import Scheduler, relax
+
+scheduler = Scheduler(max_active=8, round_timeout=1.0)
+scheduler.add_model("emt", EMT())
+stop = threading.Event()
+service = threading.Thread(
+    target=scheduler.run,
+    kwargs={"until": stop, "on_result": lambda result: print(result.name, result.ok)},
+)
+service.start()
+
+for seed in range(3):  # for example, as jobs arrive
+    atoms = bulk("Cu", cubic=True).repeat(2)
+    atoms.rattle(0.05, seed=seed)
+    scheduler.submit(relax(atoms, fmax=0.05), "emt", name=f"job-{seed}")
+
+stop.set()  # return once the submitted tasks have finished
+service.join()
+```
+
+The results are printed as the relaxations converge:
+
+```text
+job-0 True
+job-2 True
+job-1 True
+```
+
+A round starts when every running task is waiting for an evaluation, so Python work in one task between its evaluations, such as writing a checkpoint, delays the others, and a hung task would block them. With `round_timeout` (seconds), a round starts once its first request has waited that long, and the slow task joins a later round; its results are unaffected. {meth}`~atombatch.Scheduler.waiting_on` lists the running tasks that have no pending evaluation and the time since each last received a result, which identifies a stalled task.
+
+{attr}`~atombatch.Scheduler.batch_log` keeps the most recent 100,000 calls (`Scheduler(batch_log=n)`, or `None` to keep none), and {attr}`~atombatch.Scheduler.batch_totals` counts calls, structures, and atoms per model over the scheduler's lifetime, so memory stays bounded in long runs.

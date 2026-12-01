@@ -65,10 +65,10 @@ def main():
     results = scheduler.run()
     seconds = time.perf_counter() - start
     assert all(result.ok for result in results), [r.error for r in results]
-    cells = sum(size for _, size, _ in scheduler.batch_log)
+    cells = scheduler.batch_totals["mace"]["structures"]
     print(
         f"{cells} displaced supercells for {len(phonons)} lattice constants "
-        f"in {len(scheduler.batch_log)} batched call(s), {seconds:.1f} s\n"
+        f"in {scheduler.batch_totals['mace']['calls']} batched call(s), {seconds:.1f} s\n"
     )
 
     print("a (A)   lowest optical mode at Gamma (cm^-1)   lowest mode at R (cm^-1)")

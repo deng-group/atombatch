@@ -69,7 +69,7 @@ def test_batched_symmetrix_matches_its_ase_calculator(backend, symmetrix_calcula
 
     results = scheduler.run()
 
-    assert scheduler.batch_log == [("sx", 4, 160)]
+    assert list(scheduler.batch_log) == [("sx", 4, 160)]
     for result, atoms in zip(results, structures):
         reference = atoms.copy()
         reference.calc = symmetrix_calculator

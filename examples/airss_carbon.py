@@ -97,10 +97,10 @@ def main():
         "AIRSS": [r.value for r in results if r.name.startswith("airss")],
         "hot-AIRSS": [r.value for r in results if r.name.startswith("hot")],
     }
-    evaluations = sum(size for _, size, _ in scheduler.batch_log)
+    evaluations = scheduler.batch_totals["mace"]["structures"]
     print(
         f"{len(results)} samples from {source} in {seconds:.0f} s: "
-        f"{evaluations} evaluations in {len(scheduler.batch_log)} batched calls\n"
+        f"{evaluations} evaluations in {scheduler.batch_totals['mace']['calls']} batched calls\n"
     )
 
     ranked = rank([r.value for r in results])

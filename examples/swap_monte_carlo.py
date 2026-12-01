@@ -76,7 +76,7 @@ def main():
     value = results[0].value
     print(
         f"{STEPS} steps x {len(TEMPERATURES)} replicas in {seconds:.1f} s "
-        f"({len(scheduler.batch_log)} batched calls)\n"
+        f"({scheduler.batch_totals['mace']['calls']} batched calls)\n"
     )
     print(
         "T (K)   swap acceptance   mean E - min E (meV/cell)   Ba-Ba neighbor fraction"

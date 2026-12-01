@@ -82,7 +82,7 @@ def test_polar_models_are_batched_natively_and_exactly(symmetrix):
 
     results = scheduler.run()
 
-    assert scheduler.batch_log == [("polar", 3, sum(map(len, structures)))]
+    assert list(scheduler.batch_log) == [("polar", 3, sum(map(len, structures)))]
     if graph.polar_batch:
         assert _batches(calculator) - before == 1
 

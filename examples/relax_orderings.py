@@ -70,10 +70,10 @@ def main():
         if not result.ok:
             raise result.error
 
-    evaluations = sum(size for _, size, _ in scheduler.batch_log)
+    evaluations = scheduler.batch_totals["mace"]["structures"]
     print(
         f"{len(results)} relaxations, {evaluations} evaluations in "
-        f"{len(scheduler.batch_log)} batched calls, {seconds:.1f} s"
+        f"{scheduler.batch_totals['mace']['calls']} batched calls, {seconds:.1f} s"
     )
     print(f"all converged: {all(r.value['converged'] for r in results)}")
 

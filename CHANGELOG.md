@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `Scheduler.submit` is thread-safe and may be called while `run` is running; such tasks start in the current batch as soon as `max_active` allows (#4). `run` returns every task that finished during the call, `run(on_result=...)` receives each `TaskResult` as its task finishes, and `run(until=event)` keeps serving while idle until `event` is set.
+- `Scheduler(round_timeout=...)` starts a round once its first request has waited that many seconds, so a task doing slow Python work between evaluations, or a hung task, no longer holds back the others (#5). `Scheduler.waiting_on()` lists the running tasks without a pending request and the time since each last received a result.
+- `Scheduler.batch_log` is a `collections.deque` of the most recent 100,000 calls (`Scheduler(batch_log=n)`, or `None` to keep none), and `Scheduler.batch_totals` counts calls, structures, and atoms per model over the whole run (#3). Code that compared `batch_log` with a list should compare `list(batch_log)`; the examples now report `batch_totals`.
+- A task's context holds its calculators weakly, so a calculator the task no longer references releases its Source, and the backend its per-trajectory state such as a Symmetrix neighbor list, at once rather than when the task returns (#6).
+- The documentation states that batched results equal independent runs to floating-point rounding, and bit for bit when the model evaluates deterministically (#2). Symmetrix-XL with several OpenMP threads or on a GPU reduces forces in an order that varies between calls, also for its own ASE calculator; with `OMP_NUM_THREADS=1` on a CPU, batched forces are bitwise independent of the batch-mates. See the new Reproducibility section of the design page.
+- The performance page includes FP64 MD throughput on an RTX 5090 contributed in #7.
 - The installation guide explains which Symmetrix-XL provides which features: the PyPI release (0.1.2) for standard MACE and MACE-MH-1, and source builds of the `v0.2-deng` branch for MACE-POLAR-1 batches and Metal, with build recipes for Apple silicon and NVIDIA GPUs. The outdated `metal-preview-1` wheels are no longer recommended.
 
 ## 0.2.2 (2026-11-13)

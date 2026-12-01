@@ -54,7 +54,7 @@ def test_torch_sim_model_is_batched_and_split_per_structure(lennard_jones):
 
     results = scheduler.run()
 
-    assert scheduler.batch_log == [("lj", 3, sum(len(a) for a in structures))]
+    assert list(scheduler.batch_log) == [("lj", 3, sum(len(a) for a in structures))]
     alone = TorchSimBackend(lennard_jones)
     for result, atoms in zip(results, structures):
         expected = alone.evaluate([atoms], ("energy", "forces", "stress"))[0]

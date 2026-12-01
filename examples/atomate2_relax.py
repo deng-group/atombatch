@@ -85,7 +85,7 @@ def main():
     print(f"  one after another   {sequential_seconds:6.1f} s")
     print(
         f"  batched             {batched_seconds:6.1f} s "
-        f"({len(scheduler.batch_log)} batched calls), "
+        f"({scheduler.batch_totals['symmetrix']['calls']} batched calls), "
         f"{sequential_seconds / batched_seconds:.1f}x faster"
     )
     same_steps = all(

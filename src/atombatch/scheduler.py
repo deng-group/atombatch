@@ -1,6 +1,8 @@
 """Run many ASE tasks and batch their energy and force requests per model."""
 
 import threading
+import time
+import weakref
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -12,6 +14,10 @@ from ase.calculators.calculator import Calculator, all_changes, equal
 from .backends import SOURCE_KEY, Source, as_backend
 
 _REQUIRED = ("energy", "forces")
+# Default number of model calls kept in Scheduler.batch_log (about 7 MB).
+BATCH_LOG_SIZE = 100_000
+# How often an idle run(until=...) checks whether it should stop (seconds).
+_IDLE_POLL = 0.05
 # Properties every backend returns or derives; others are requested explicitly.
 _STANDARD = frozenset(("energy", "free_energy", "energies", "forces", "stress"))
 # Atoms.info entries that Symmetrix reads as graph-level model inputs
@@ -143,7 +149,9 @@ class TaskContext:
     def __init__(self, scheduler, model):
         self._scheduler = scheduler
         self.model = model
-        self._calculators = []
+        # Held weakly, so that a calculator the task no longer references is
+        # collected together with its Source and the backend's trajectory state.
+        self._calculators = weakref.WeakSet()
 
     def calculator(self, model=None, properties=_REQUIRED):
         """Return a new batched calculator for ``model`` (default: the task's).
@@ -156,7 +164,7 @@ class TaskContext:
         if model not in self._scheduler._backends:
             raise KeyError(f"Unknown model {model!r}.")
         calculator = BatchCalculator(self._scheduler, model, properties)
-        self._calculators.append(calculator)
+        self._calculators.add(calculator)
         return calculator
 
     def evaluate(self, structures, model=None, properties=_REQUIRED):
@@ -193,6 +201,7 @@ class _Task:
     name: str
     function: Callable
     model: str
+    index: int = 0
     thread: threading.Thread | None = None
     result: TaskResult | None = None
 
@@ -205,18 +214,34 @@ class Scheduler:
     all pending requests in batched calls, one or more per model, and resumes
     the tasks. At most ``max_active`` tasks run at once; finished tasks are
     replaced from the queue so that batches stay full.
+
+    ``batch_log`` is the number of model calls kept in :attr:`batch_log` (the
+    most recent ones); ``None`` keeps none. :attr:`batch_totals` counts calls,
+    structures, and atoms per model over the scheduler's lifetime.
+
+    With ``round_timeout`` (seconds), a round starts once its first request
+    has waited that long, even if some tasks are still running Python code
+    between evaluations; those tasks join a later round. Without it, a slow or
+    hung task holds back every other task. :meth:`waiting_on` shows which
+    tasks a round is waiting for.
     """
 
-    def __init__(self, max_active=None):
+    def __init__(self, max_active=None, batch_log=BATCH_LOG_SIZE, round_timeout=None):
         self.max_active = max_active
+        self.round_timeout = round_timeout
         self._backends = {}
         self._queue = deque()
         self._tasks = []
         self._active = set()
+        self._finished = deque()
         self._pending = []
+        self._pending_since = None
         self._waiting = 0
+        self._blocked = set()
+        self._resumed = {}
         self._condition = threading.Condition()
-        self.batch_log = []
+        self.batch_log = deque(maxlen=0 if batch_log is None else int(batch_log))
+        self.batch_totals = {}
 
     def add_model(self, name, model, max_atoms=None):
         """Register a model under ``name``.
@@ -230,28 +255,110 @@ class Scheduler:
         self._backends[name] = as_backend(model, max_atoms=max_atoms)
 
     def submit(self, function, model, name=None):
-        """Queue ``function(context)``; its return value becomes the result."""
+        """Queue ``function(context)``; its return value becomes the result.
+
+        Tasks may be submitted from any thread, also while :meth:`run` is
+        running; they start as soon as ``max_active`` allows.
+        """
         if model not in self._backends:
             raise KeyError(f"Unknown model {model!r}; register it with add_model.")
-        task = _Task(name or f"task-{len(self._tasks)}", function, model)
-        self._tasks.append(task)
-        self._queue.append(task)
+        with self._condition:
+            index = len(self._tasks)
+            task = _Task(name or f"task-{index}", function, model, index)
+            self._tasks.append(task)
+            self._queue.append(task)
+            self._condition.notify_all()
         return task.name
 
-    def run(self):
-        """Run all queued tasks and return their results in submission order."""
-        tasks = list(self._queue)
+    def run(self, until=None, on_result=None):
+        """Run queued tasks and return their results in submission order.
+
+        The result list contains every task that finished during this call,
+        including tasks submitted from other threads while it ran. Without
+        ``until``, :meth:`run` returns once no task is running or queued. With
+        ``until``, a :class:`threading.Event` or any object with ``is_set()``,
+        it waits for further submissions while idle and returns once ``until``
+        is set and no task is running or queued. ``on_result(result)`` is
+        called in this thread with each :class:`TaskResult` as its task
+        finishes.
+        """
+        finished = []
         self._admit()
         while True:
             with self._condition:
-                self._condition.wait_for(lambda: len(self._active) == self._waiting)
-                if not self._active and not self._queue:
-                    break
-                calls, self._pending = self._pending, []
+                while not self._ready(until):
+                    self._condition.wait(self._wait_time(until))
+                completed = list(self._finished)
+                self._finished.clear()
+                calls = []
+                if self._pending and self._round_due():
+                    calls, self._pending = self._pending, []
+                    self._pending_since = None
+                stop = (
+                    not self._active
+                    and not self._queue
+                    and (until is None or until.is_set())
+                )
+            for task in completed:
+                finished.append(task)
+                if on_result is not None:
+                    on_result(task.result)
             if calls:
                 self._serve(calls)
+            if stop:
+                break
             self._admit()
-        return [task.result for task in tasks]
+        finished.sort(key=lambda task: task.index)
+        return [task.result for task in finished]
+
+    def waiting_on(self):
+        """Return ``(name, seconds)`` for each running task without a request.
+
+        These are the tasks a round waits for. ``seconds`` is the time since
+        the task started or last received a result, so a task that stays in
+        the list for long is slow or hung between evaluations.
+        """
+        now = time.monotonic()
+        with self._condition:
+            return [
+                (name, now - since)
+                for name, since in self._resumed.items()
+                if name not in self._blocked
+            ]
+
+    def _round_due(self):
+        # Called with the condition held.
+        if len(self._active) == self._waiting:
+            return True
+        return (
+            self.round_timeout is not None
+            and self._pending_since is not None
+            and time.monotonic() - self._pending_since >= self.round_timeout
+        )
+
+    def _ready(self, until):
+        # Called with the condition held: something for run() to act on.
+        if self._finished:
+            return True
+        if self._queue and (
+            self.max_active is None or len(self._active) < self.max_active
+        ):
+            return True
+        if self._pending:
+            return self._round_due()
+        if not self._active and not self._queue:
+            return until is None or until.is_set()
+        return False
+
+    def _wait_time(self, until):
+        # Called with the condition held: how long to wait before the next
+        # check, for conditions that no notification announces.
+        if self._pending and self.round_timeout is not None:
+            elapsed = time.monotonic() - self._pending_since
+            return max(self.round_timeout - elapsed, 0.0)
+        if until is not None and not self._active and not self._queue:
+            return _IDLE_POLL
+        return None
 
     def _admit(self):
         with self._condition:
@@ -260,6 +367,7 @@ class Scheduler:
             ):
                 task = self._queue.popleft()
                 self._active.add(task.name)
+                self._resumed[task.name] = time.monotonic()
                 task.thread = threading.Thread(
                     target=self._run_task, args=(task,), name=task.name, daemon=True
                 )
@@ -278,10 +386,12 @@ class Scheduler:
             # calculators, so drop their Source objects, which lets backends
             # release per-trajectory state now rather than when the results
             # are discarded.
-            for calculator in context._calculators:
+            for calculator in list(context._calculators):
                 calculator._source = None
             with self._condition:
                 self._active.discard(task.name)
+                self._resumed.pop(task.name, None)
+                self._finished.append(task)
                 self._condition.notify_all()
 
     def _evaluate(self, items, sources=None):
@@ -295,11 +405,19 @@ class Scheduler:
                 snapshot.info[SOURCE_KEY] = sources[index]
             requests.append(_Request(model, snapshot, properties))
         call = _Call(requests)
+        name = threading.current_thread().name
         with self._condition:
+            if not self._pending:
+                self._pending_since = time.monotonic()
             self._pending.append(call)
             self._waiting += 1
+            self._blocked.add(name)
             self._condition.notify_all()
         call.event.wait()
+        with self._condition:
+            self._blocked.discard(name)
+            if name in self._resumed:
+                self._resumed[name] = time.monotonic()
         for request in call.requests:
             if request.error is not None:
                 raise request.error
@@ -320,9 +438,14 @@ class Scheduler:
             backend = self._backends[model]
             properties = (*_REQUIRED, *(("stress",) if stress else ()), *extras)
             for chunk in _chunks(group, backend.max_atoms):
-                self.batch_log.append(
-                    (model, len(chunk), sum(len(r.atoms) for r in chunk))
+                atoms = sum(len(r.atoms) for r in chunk)
+                self.batch_log.append((model, len(chunk), atoms))
+                totals = self.batch_totals.setdefault(
+                    model, {"calls": 0, "structures": 0, "atoms": 0}
                 )
+                totals["calls"] += 1
+                totals["structures"] += len(chunk)
+                totals["atoms"] += atoms
                 try:
                     results = backend.evaluate([r.atoms for r in chunk], properties)
                     if len(results) != len(chunk):
