@@ -21,7 +21,7 @@ Swap Monte Carlo evaluates one trial swap per replica per step, so the batch siz
 - A per-model budget in atoms or edges bounds each batched call; requests beyond the budget wait for the next round.
 - Finished tasks are replaced from the submission queue, so batches stay full instead of shrinking as relaxations converge.
 - Tasks can be submitted from any thread while `run` is active, and `run(until=..., on_result=...)` serves a stream of submissions and reports each result as its task finishes.
-- A round waits until every running task has a pending request, which maximizes the batch but lets Python work in one task delay the others. `round_timeout` starts a round once its first request has waited that long; `waiting_on()` reports the tasks a round waits for.
+- A round waits until every running task has a pending request, which maximizes the batch but lets Python work in one task delay the others. `round_timeout` starts a round once its first request has waited that long, and later rounds skip the tasks that missed it until they submit again; `waiting_on()` reports the tasks a round waits for.
 - The context holds its calculators weakly, and the scheduler drops a task's Sources when it finishes, so per-trajectory backend state is released as soon as nothing uses it. `batch_log` keeps a bounded number of recent calls and `batch_totals` counts all of them.
 - Results equal those of independent runs to rounding, because every request is evaluated exactly at the state the task asked for (see [Reproducibility](#reproducibility)).
 

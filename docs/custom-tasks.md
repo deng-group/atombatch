@@ -118,6 +118,6 @@ job-2 True
 job-1 True
 ```
 
-A round starts when every running task is waiting for an evaluation, so Python work in one task between its evaluations, such as writing a checkpoint, delays the others, and a hung task would block them. With `round_timeout` (seconds), a round starts once its first request has waited that long, and the slow task joins a later round; its results are unaffected. {meth}`~atombatch.Scheduler.waiting_on` lists the running tasks that have no pending evaluation and the time since each last received a result, which identifies a stalled task.
+A round starts when every running task is waiting for an evaluation, so Python work in one task between its evaluations, such as writing a checkpoint, delays the others, and a hung task would block them. With `round_timeout` (seconds), a round starts once its first request has waited that long, later rounds do not wait for the slow task until it submits again, and its next request joins the following round; its results are unaffected. {meth}`~atombatch.Scheduler.waiting_on` lists the running tasks that have no pending evaluation and the time since each last received a result, which identifies a stalled task.
 
 {attr}`~atombatch.Scheduler.batch_log` keeps the most recent 100,000 calls (`Scheduler(batch_log=n)`, or `None` to keep none), and {attr}`~atombatch.Scheduler.batch_totals` counts calls, structures, and atoms per model over the scheduler's lifetime, so memory stays bounded in long runs.

@@ -221,9 +221,10 @@ class Scheduler:
 
     With ``round_timeout`` (seconds), a round starts once its first request
     has waited that long, even if some tasks are still running Python code
-    between evaluations; those tasks join a later round. Without it, a slow or
-    hung task holds back every other task. :meth:`waiting_on` shows which
-    tasks a round is waiting for.
+    between evaluations. Those tasks are then stalled: later rounds do not
+    wait for them until they submit their next request, which joins the next
+    round. Without it, a slow or hung task holds back every other task.
+    :meth:`waiting_on` shows which tasks a round is waiting for.
     """
 
     def __init__(self, max_active=None, batch_log=BATCH_LOG_SIZE, round_timeout=None):
@@ -238,6 +239,7 @@ class Scheduler:
         self._pending_since = None
         self._waiting = 0
         self._blocked = set()
+        self._stalled = set()
         self._resumed = {}
         self._condition = threading.Condition()
         self.batch_log = deque(maxlen=0 if batch_log is None else int(batch_log))
@@ -292,6 +294,11 @@ class Scheduler:
                 self._finished.clear()
                 calls = []
                 if self._pending and self._round_due():
+                    if len(self._active) - len(self._stalled) != self._waiting:
+                        # The round timed out: the tasks without a request
+                        # are stalled, and later rounds do not wait for them
+                        # until they submit again.
+                        self._stalled = self._active - self._blocked
                     calls, self._pending = self._pending, []
                     self._pending_since = None
                 stop = (
@@ -327,8 +334,9 @@ class Scheduler:
             ]
 
     def _round_due(self):
-        # Called with the condition held.
-        if len(self._active) == self._waiting:
+        # Called with the condition held: every task that is not stalled is
+        # waiting, or the first request has waited round_timeout.
+        if len(self._active) - len(self._stalled) == self._waiting:
             return True
         return (
             self.round_timeout is not None
@@ -390,6 +398,7 @@ class Scheduler:
                 calculator._source = None
             with self._condition:
                 self._active.discard(task.name)
+                self._stalled.discard(task.name)
                 self._resumed.pop(task.name, None)
                 self._finished.append(task)
                 self._condition.notify_all()
@@ -412,6 +421,7 @@ class Scheduler:
             self._pending.append(call)
             self._waiting += 1
             self._blocked.add(name)
+            self._stalled.discard(name)
             self._condition.notify_all()
         call.event.wait()
         with self._condition:
