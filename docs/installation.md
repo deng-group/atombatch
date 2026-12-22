@@ -29,13 +29,13 @@ For example, `pip install "atombatch[torchsim,phonons]"`. A TorchSim model also 
 
 ## Which Symmetrix-XL to install
 
-The `symmetrix` extra installs the latest Symmetrix-XL release on PyPI (0.1.2), which has Linux wheels only. With it, atombatch batches standard MACE and MACE-MH-1 through its own joined graph. MACE-POLAR-1, the device-side joined batches of Symmetrix-XL 0.2, and the Apple GPU (Metal) backend need a source build. PyPI packages cannot depend on a Git branch, so install Symmetrix-XL separately:
+The `symmetrix` extra installs the latest Symmetrix-XL release on PyPI (0.3.0), which has Linux wheels (CPU, and CUDA wheels per GPU architecture). Symmetrix-XL 0.3 evaluates joined batches itself (`symmetrix.batch`) for every model family, including MACE-POLAR-1, MACELES, and MACEField, and atombatch hands its batches to it. The Apple GPU (Metal) backend needs a source build, and a few additions live on the `v0.3-deng` branch of the deng-group fork. PyPI packages cannot depend on a Git branch, so install that branch separately:
 
 | Symmetrix-XL | Source | Adds |
 | --- | --- | --- |
-| 0.1.2 | PyPI (`atombatch[symmetrix]`) | standard MACE and MACE-MH-1 |
-| 0.2 | `v0.2.0-prepare` branch of `bonan-group/symmetrix-xl` | MACE-POLAR-1 (one structure at a time), joined batches evaluated on the device, Metal |
-| 0.2 with batched MACE-POLAR-1 | `v0.2-deng` branch of `deng-group/symmetrix-xl` | `Symmetrix.calculate_polar_batch`, D3 in Polar batches, MACE-POLAR-1 tensor products on Metal |
+| 0.3.0 | PyPI (`atombatch[symmetrix]`, or a CUDA wheel below) | joined batches of every model family, including MACE-POLAR-1 |
+| 0.3 with fork additions | `v0.3-deng` branch of `deng-group/symmetrix-xl` | D3 corrections in batches (with 0.3.0 such calculators are evaluated one structure at a time), MACE-POLAR-1 tensor products on Metal, MACE-POLAR-1 fine-tuning (`symmetrix.MacePolarTrainer`) |
+| 0.1 and 0.2 | PyPI, or the `v0.2-deng` branch | still supported; atombatch then joins standard MACE and MACE-MH-1 in its own graph |
 
 atombatch detects what the installed Symmetrix-XL provides and uses the fastest path available; results are the same on every path.
 
@@ -46,17 +46,17 @@ The build takes a few minutes and needs the Xcode command line tools. Metal is e
 ```bash
 uv venv && source .venv/bin/activate
 uv pip install atombatch matscipy numba \
-  "symmetrix-xl @ git+https://github.com/deng-group/symmetrix-xl.git@v0.2-deng#subdirectory=symmetrix"
+  "symmetrix-xl @ git+https://github.com/deng-group/symmetrix-xl.git@v0.3-deng#subdirectory=symmetrix"
 ```
 
-Pass `metal=True` to `symmetrix.Symmetrix` to evaluate on the GPU (FP32 only).
+Pass `metal=True` to `symmetrix.Symmetrix` to evaluate on the GPU (FP32 only). Upstream Symmetrix-XL 0.3 runs standard MACE on Metal; the `v0.3-deng` branch adds the MACE-POLAR-1 backbone tensor products.
 
 ### NVIDIA GPUs
 
-A plain `pip install` from source builds the CPU backend only. Build the CUDA backend with the Symmetrix-XL build frontend in a fresh environment, with `--arch` set to the compute capability of the GPU (`sm80` A100, `sm86` RTX 30 series, `sm89` RTX 40 series and L40, `sm90` H100, `sm120` RTX 50 series):
+The PyPI CUDA wheels below cover Symmetrix-XL 0.3.0. For the `v0.3-deng` branch, a plain `pip install` from source builds the CPU backend only. Build the CUDA backend with the Symmetrix-XL build frontend in a fresh environment, with `--arch` set to the compute capability of the GPU (`sm80` A100, `sm86` RTX 30 series, `sm89` RTX 40 series and L40, `sm90` H100, `sm120` RTX 50 series):
 
 ```bash
-git clone --recursive -b v0.2-deng https://github.com/deng-group/symmetrix-xl.git
+git clone --recursive -b v0.3-deng https://github.com/deng-group/symmetrix-xl.git
 cd symmetrix-xl
 uv venv && source .venv/bin/activate
 python tools/symmetrix_build.py install --backend cpu --cpu-target native \
@@ -69,9 +69,9 @@ uv pip install atombatch matscipy numba
 
 Build on a node with the same GPU architecture and CPU type as the compute nodes, or set `--cpu-target x86-64-v3` for a portable CPU build. On clusters whose compute nodes have no internet access, run the build on a login node, or fill the uv cache there first and build with `UV_OFFLINE=1`. Symmetrix-XL's own `symmetrix/README.md` documents further options.
 
-### Prebuilt CUDA wheels (0.1)
+### Prebuilt CUDA wheels
 
-Symmetrix-XL 0.1 publishes CUDA wheels per GPU architecture: `symmetrix-xl-cuda12-sm80` (A100), `-sm86` (RTX 30 series, A40), `-sm89` (RTX 40 series, L40), `-sm90` (H100), and `symmetrix-xl-cuda13-sm120` (RTX 50 series, B200). `symmetrix backend install` selects one automatically, and `symmetrix doctor` checks the installation.
+Symmetrix-XL publishes CUDA wheels per GPU architecture, for example `symmetrix-xl-cuda12-sm89` and `symmetrix-xl-cuda13-sm89` (RTX 40 series, L40) and `symmetrix-xl-cuda13-sm120` (RTX 50 series, B200). `symmetrix backend install` selects one automatically, and `symmetrix doctor` checks the installation.
 
 ```bash
 pip install atombatch matscipy numba symmetrix-xl-cuda12-sm89

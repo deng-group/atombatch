@@ -1,9 +1,11 @@
-"""MACE-POLAR-1 through Symmetrix-XL 0.2.
+"""MACE-POLAR-1 through Symmetrix-XL 0.2 and later.
 
-Polar models have long-range electrostatics, so atombatch never joins them
-into one graph. Where Symmetrix provides ``calculate_polar_batch`` they are
-evaluated in shared native calls, each structure with its own cell and graph
-inputs; otherwise one at a time through the calculator. These tests compare
+Polar models have long-range electrostatics, so atombatch's own graph
+batching never joins them. Symmetrix-XL 0.3 evaluates them in its own joined
+batches (``symmetrix.batch``); with 0.2, where Symmetrix provides
+``calculate_polar_batch``, they are evaluated in shared native calls, each
+structure with its own cell and graph inputs; otherwise one at a time through
+the calculator. These tests compare
 every path with the calculator alone. They run only when
 ``ATOMBATCH_SYMMETRIX_POLAR_MODEL`` names an exported MACE-POLAR-1 JSON model.
 """
@@ -18,6 +20,7 @@ from ase.md.langevin import Langevin
 from ase.optimize import FIRE
 
 from atombatch import Scheduler, molecular_dynamics, relax, single_point
+from atombatch.backends.symmetrix import JoinedBatcher
 
 MODEL = os.environ.get("ATOMBATCH_SYMMETRIX_POLAR_MODEL")
 
@@ -69,22 +72,30 @@ def _batches(calculator):
     return getattr(calculator.evaluator, "polar_whole_model_batch_count", 0)
 
 
+def _transactions(calculator):
+    return calculator.evaluator.polar_whole_model_transaction_count
+
+
 def test_polar_models_are_batched_natively_and_exactly(symmetrix):
     calculator = _calculator(symmetrix)
     scheduler = Scheduler()
     scheduler.add_model("polar", calculator)
     graph = scheduler._backends["polar"]._graph
-    assert graph.unsupported == "MACE_Polar models"
+    joined = isinstance(graph, JoinedBatcher)
+    if not joined:
+        assert graph.unsupported == "MACE_Polar models"
     structures = [_water_box(seed) for seed in range(3)]
     for atoms in structures:
         scheduler.submit(single_point(atoms, ("energy", "forces", "stress")), "polar")
-    before = _batches(calculator)
+    before = _batches(calculator), _transactions(calculator)
 
     results = scheduler.run()
 
     assert list(scheduler.batch_log) == [("polar", 3, sum(map(len, structures)))]
-    if graph.polar_batch:
-        assert _batches(calculator) - before == 1
+    if joined:
+        assert _transactions(calculator) - before[1] == 1
+    elif graph.polar_batch:
+        assert _batches(calculator) - before[0] == 1
 
     for atoms, result in zip(structures, results):
         reference = _reference(atoms, symmetrix)

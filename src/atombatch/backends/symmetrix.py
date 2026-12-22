@@ -50,6 +50,14 @@ class SymmetrixBackend(Backend):
     provides it. Other long-range families, models with dispersion
     corrections, and field-coupled models fall back to one ASE evaluation per
     structure.
+
+    From Symmetrix-XL 0.3, which provides ``symmetrix.batch``, the joined
+    structures are evaluated by Symmetrix's own
+    :class:`symmetrix.batch.JoinedBatchEvaluator` (:class:`JoinedBatcher`),
+    which serves every model family, including MACE-POLAR-1, MACELES, and
+    MACEField, with one neighbor cache per trajectory. A batch Symmetrix
+    refuses, for example one with D3 corrections on a build that does not
+    add them, is evaluated one structure at a time.
     """
 
     def __init__(
@@ -65,7 +73,16 @@ class SymmetrixBackend(Backend):
         self.max_atoms = max_atoms
         self.batch_mode = batch_mode
         self._graph = None
-        if supports_graph_batching(calculator):
+        joined = _joined_batch_evaluator()
+        if joined is not None and supports_graph_batching(calculator):
+            self._graph = JoinedBatcher(
+                calculator,
+                joined,
+                native_atoms=native_atoms,
+                calculator_factory=calculator_factory,
+                max_calculators=max_calculators,
+            )
+        elif supports_graph_batching(calculator):
             self._graph = GraphBatcher(
                 calculator,
                 native_atoms=native_atoms,
@@ -138,6 +155,31 @@ def _calculate(calculator, atoms, properties):
 
 def _evaluation_properties(properties):
     return ["energy", "forces"] + (["stress"] if "stress" in properties else [])
+
+
+def _joined_batch_evaluator():
+    """Return ``symmetrix.batch.JoinedBatchEvaluator`` (Symmetrix-XL 0.3+)."""
+    try:
+        from symmetrix.batch import JoinedBatchEvaluator
+    except ImportError:
+        return None
+    return JoinedBatchEvaluator
+
+
+# Properties that symmetrix.batch evaluates; free_energy and energies are
+# returned with the energy.
+JOINED_PROPERTIES = frozenset(
+    (
+        "energy",
+        "free_energy",
+        "energies",
+        "forces",
+        "stress",
+        "dipole",
+        "polarization",
+        "latent_charges",
+    )
+)
 
 
 def supports_graph_batching(calculator):
@@ -603,6 +645,67 @@ def segment_virials(pair_forces, xyz, edge_offsets):
                 owner, weights=products[:, row, column], minlength=count
             )
     return virials
+
+
+class JoinedBatcher(GraphBatcher):
+    """Evaluate structures with Symmetrix's own joined batches (0.3+).
+
+    Structures below ``native_atoms`` atoms are joined by
+    ``symmetrix.batch.JoinedBatchEvaluator`` into one native evaluation;
+    larger ones run on a dedicated calculator of their trajectory when a
+    ``calculator_factory`` is given, and otherwise on the shared calculator
+    (through :meth:`GraphBatcher._prepared` for standard MACE and MACE-MH-1,
+    and through Symmetrix's single-structure path for other families).
+    Batches that Symmetrix refuses are evaluated one structure at a time.
+    """
+
+    def __init__(self, calculator, joined_class, native_atoms=None, **options):
+        super().__init__(calculator, native_atoms=native_atoms, **options)
+        self._batch = joined_class(calculator, native_atoms=self.native_atoms)
+
+    def evaluate(self, structures, properties):
+        structures = list(structures)
+        if not set(properties) <= JOINED_PROPERTIES:
+            return self._sequential(structures, properties)
+        requested = tuple(
+            dict.fromkeys(
+                [
+                    *_evaluation_properties(properties),
+                    *(
+                        name
+                        for name in properties
+                        if name not in ("energy", "free_energy", "energies")
+                    ),
+                ]
+            )
+        )
+        results = [None] * len(structures)
+        shared = []
+        # Large structures of local-graph families keep atombatch's prepared
+        # path on the shared calculator, which equals an independent
+        # calculator bit for bit; Symmetrix's own single-structure path
+        # serves the other families.
+        prepared = self.unsupported is None and self._native_capable(properties)
+        for index, atoms in enumerate(structures):
+            if len(atoms) < self.native_atoms:
+                shared.append(index)
+                continue
+            dedicated = self._dedicated_calculator(atoms)
+            if dedicated is not None:
+                results[index] = _calculate(dedicated, atoms, requested)
+            elif prepared:
+                results[index] = self._prepared(atoms, properties)
+            else:
+                shared.append(index)
+        if shared:
+            members = [structures[index] for index in shared]
+            try:
+                evaluated = self._batch.evaluate(members, requested)
+            except ValueError:
+                evaluated = self._sequential(members, requested)
+            for index, result in zip(shared, evaluated):
+                results[index] = result
+        return results
 
 
 # Model families whose energy is a sum of node energies over local graphs, so
