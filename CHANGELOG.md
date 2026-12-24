@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed wrong energies, forces, and stresses with Symmetrix-XL 0.2 after atoms moved by a whole lattice vector, for example when ASE's NEB aligns its images or positions are wrapped (issue #8). The trajectory's neighbor cache was reused although its shifts belonged to other periodic images. Atoms are now returned to the images of the cache before the edges are computed.
+- Fixed wrong stresses from repeated `TaskContext.evaluate` calls after the neighbor list of a structure changed, with Symmetrix-XL 0.2 and with 0.3 on atombatch 0.2.3 (issue #9). Symmetrix merges the edges of successive calls, and the pair forces are now mapped back to the input edges before the stress is reduced. Symmetrix's native stress reduction is used only when both edge orders agree.
 - With Symmetrix-XL 0.3, joined structures are evaluated by Symmetrix's own `symmetrix.batch.JoinedBatchEvaluator` (`JoinedBatcher`), which batches every model family, including MACE-POLAR-1, MACELES, and MACEField, with one neighbor cache per trajectory. Large standard-MACE and MACE-MH-1 structures keep atombatch's prepared path and dedicated calculators. Batches that Symmetrix refuses, such as those with D3 corrections on Symmetrix-XL 0.3.0, are evaluated one structure at a time. Symmetrix-XL 0.1 and 0.2 use the existing paths.
 - The installation guide now explains which Symmetrix-XL provides which features: the PyPI release (0.3.0) for batches of every model family, and source builds of the `v0.3-deng` branch for D3 in batches, MACE-POLAR-1 on Metal, and MACE-POLAR-1 fine-tuning, with build recipes for Apple silicon and NVIDIA GPUs. The outdated `metal-preview-1` wheels are no longer recommended.
 

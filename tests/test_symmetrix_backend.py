@@ -129,6 +129,91 @@ def test_pair_force_stress_matches_its_ase_calculator(symmetrix_calculator):
         )
 
 
+@pytest.fixture(scope="module")
+def reference_calculator(symmetrix_calculator):
+    from symmetrix import Symmetrix
+
+    return Symmetrix(MODEL, dtype="float64")
+
+
+def _assert_matches_independent(results, structures, reference):
+    for result, atoms in zip(results, structures):
+        image = atoms.copy()
+        image.info.clear()
+        reference._neighbor_cache = None
+        image.calc = reference
+        np.testing.assert_allclose(
+            result["energy"], image.get_potential_energy(), rtol=0, atol=1e-9
+        )
+        np.testing.assert_allclose(
+            result["forces"], image.get_forces(), rtol=0, atol=1e-9
+        )
+        # Symmetrix-XL 0.2 divides the stress of a slab by a padded volume,
+        # not by the cell volume, so only periodic stresses are comparable.
+        if np.all(atoms.pbc):
+            np.testing.assert_allclose(
+                result["stress"], image.get_stress(), rtol=0, atol=1e-10
+            )
+
+
+@pytest.fixture(params=["default", "graph"])
+def batcher(request, symmetrix_calculator):
+    """The batcher atombatch selects, and GraphBatcher on every version."""
+    if request.param == "graph":
+        return GraphBatcher(symmetrix_calculator)
+    return SymmetrixBackend(symmetrix_calculator)._graph
+
+
+def test_stress_after_the_neighbor_list_changes(batcher, reference_calculator):
+    # Issue 9: Symmetrix merges the edges of successive calls without a source
+    # key, so the pair forces must be mapped back to the input edges.
+    structures = [_perovskite(0), _perovskite(1)]
+    properties = ("energy", "forces", "stress")
+    for factor in (1.0, 1.04, 0.93, 1.02):
+        structures[0].set_cell(structures[0].cell * factor, scale_atoms=True)
+        _assert_matches_independent(
+            batcher.evaluate(structures, properties), structures, reference_calculator
+        )
+
+
+@pytest.mark.parametrize("native_atoms", [None, 1])
+@pytest.mark.parametrize("pbc", [True, (True, True, False)])
+def test_atoms_moved_by_lattice_vectors(
+    batcher, reference_calculator, native_atoms, pbc
+):
+    # Issue 8: a trajectory's cached shifts belong to the periodic images its
+    # atoms had when the cache was built.
+    if native_atoms is not None:
+        batcher.native_atoms = native_atoms
+    structures = [_perovskite(0), _perovskite(1)]
+    for index, atoms in enumerate(structures):
+        atoms.pbc = pbc
+        atoms.info[SOURCE_KEY] = index
+    properties = ("energy", "forces", "stress")
+    moved = structures[0]
+    subset = moved.get_scaled_positions(wrap=False)[:, 0] < 0.3
+
+    def check():
+        # The lattice-vector moves must not disturb the caller's structures.
+        before = [atoms.positions.copy() for atoms in structures]
+        _assert_matches_independent(
+            batcher.evaluate(structures, properties), structures, reference_calculator
+        )
+        for atoms, positions in zip(structures, before):
+            np.testing.assert_array_equal(atoms.positions, positions)
+
+    check()
+    moved.positions[subset] += moved.cell[0] - 2 * moved.cell[1]
+    check()
+    check()
+    moved.positions += np.random.default_rng(0).normal(scale=0.01, size=(40, 3))
+    check()
+    moved.set_cell(moved.cell * 1.002, scale_atoms=True)
+    check()
+    moved.wrap()
+    check()
+
+
 def test_trajectory_neighbor_cache_matches_the_calculator(symmetrix_calculator):
     # A relaxation reuses one neighbor cache per trajectory, as the Symmetrix
     # ASE calculator does, so the edges match its own at every step.

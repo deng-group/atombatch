@@ -20,6 +20,7 @@ from collections import OrderedDict
 
 import numpy as np
 from ase.calculators.calculator import all_changes
+from ase.cell import Cell
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from ._edges import edge_geometry
@@ -451,7 +452,7 @@ class GraphBatcher:
                 dtype=np.float64,
             ).reshape(num_nodes, 3)
         else:
-            pair_forces = edge_forces(evaluator, len(i_list))
+            pair_forces = input_edge_forces(calculator, len(i_list))
             forces = np.stack(
                 [
                     np.bincount(j_list, pair_forces[:, c], minlength=num_nodes)
@@ -463,12 +464,14 @@ class GraphBatcher:
         virials = None
         if compute_stress:
             reduce_segmented = getattr(evaluator, "_reduce_segmented_stress", None)
-            if callable(reduce_segmented):
+            if callable(reduce_segmented) and _input_edges_are_prepared(calculator):
                 # The native reduction divides by a volume; unit volumes give
                 # virials. In Symmetrix-XL 0.2 it reduces the batch graph that
                 # the calculator prepares for source-keyed segments, and raises
                 # ValueError when this call took its plain joined-graph path
-                # instead; the pair forces are then reduced here.
+                # instead; the pair forces are then reduced here. Some builds
+                # do not raise and pair the prepared forces with these input
+                # edges, hence the check above.
                 try:
                     virials = np.asarray(
                         reduce_segmented(np.ones(len(structures)), edge_offsets, xyz),
@@ -478,7 +481,7 @@ class GraphBatcher:
                     virials = None
             if virials is None:
                 if pair_forces is None:
-                    pair_forces = edge_forces(evaluator, len(i_list))
+                    pair_forces = input_edge_forces(calculator, len(i_list))
                 virials = segment_virials(pair_forces, xyz, edge_offsets)
         totals = np.bincount(
             np.repeat(np.arange(len(structures)), atom_counts),
@@ -536,10 +539,13 @@ class GraphBatcher:
         reuse or rebuild the cache; the edge geometry of the step is then
         computed by :func:`atombatch._edges.edge_geometry`. The edges are
         those the Symmetrix ASE calculator would use for the same trajectory.
+        Atoms are first moved to the periodic images that the cached shifts
+        refer to (:func:`_in_cached_images`).
         """
         calculator = self.calculator
         saved = getattr(calculator, "_neighbor_cache", None)
         previous = self._trajectory_caches.pop(self._key(source), None)
+        atoms = _in_cached_images(atoms, previous)
         calculator._neighbor_cache = previous
         try:
             generation = None if previous is None else previous.geometry_generation
@@ -627,10 +633,80 @@ def uses_ase_neighbor_list():
     return calculator.neighbor_list.__module__.startswith("ase.")
 
 
+def _in_cached_images(atoms, cache):
+    """Return ``atoms`` in the periodic images that ``cache`` was built for.
+
+    Symmetrix reuses a neighbor cache by minimum-image displacements, so an
+    atom that moved by a whole lattice vector (an NEB image aligned to its
+    neighbor, or wrapped positions) counts as unmoved. Symmetrix-XL before 0.3
+    then computes the edges of a joined batch from the raw positions and the
+    cached integer shifts, which no longer belong together. Moving such atoms
+    back by whole lattice vectors gives the same periodic structure and keeps
+    the shifts valid. ``atoms`` is returned unchanged when no atom changed its
+    image.
+    """
+    if cache is None or not np.any(atoms.pbc):
+        return atoms
+    positions = np.asarray(atoms.positions, dtype=float)
+    reference = np.asarray(cache.reference_positions, dtype=float)
+    if positions.shape != reference.shape:
+        return atoms
+    # Fractional coordinates, so that a changed cell is not taken for motion.
+    # Missing vectors of non-periodic directions are completed.
+    cell = atoms.cell.complete().array
+    reference_cell = Cell(np.asarray(cache.cell, dtype=float)).complete().array
+    images = np.rint(
+        positions @ np.linalg.inv(cell) - reference @ np.linalg.inv(reference_cell)
+    )
+    images[:, ~np.asarray(atoms.pbc, dtype=bool)] = 0.0
+    if not np.any(images):
+        return atoms
+    # Atoms.copy copies info deeply, which would replace the Source.
+    aligned = atoms.copy()
+    aligned.info = dict(atoms.info)
+    aligned.positions = positions - images @ cell
+    return aligned
+
+
 def edge_forces(evaluator, num_edges):
     """Return the directed pair forces of the last evaluation."""
     forces = np.asarray(evaluator.node_forces, dtype=np.float64).reshape(-1, 3)
     return forces[:num_edges].copy()
+
+
+def _input_edges_are_prepared(calculator):
+    """Return whether the last evaluation kept the number and order of edges."""
+    cache = getattr(calculator, "_explicit_factorized_graph_cache", None)
+    mapping = getattr(cache, "input_to_prepared", None)
+    return mapping is None or (
+        len(mapping) == len(cache.sources)
+        and np.array_equal(mapping, np.arange(len(mapping)))
+    )
+
+
+def input_edge_forces(calculator, num_edges):
+    """Return the pair forces of the last evaluation in input edge order.
+
+    For edges passed explicitly, Symmetrix keeps the edges of earlier calls and
+    merges new ones into them, so the evaluated (prepared) edges can differ in
+    number and order from the input. Its cache maps input edges to prepared
+    ones, with -1 for edges at the cutoff, which carry no force.
+    """
+    evaluator = calculator.evaluator
+    cache = getattr(calculator, "_explicit_factorized_graph_cache", None)
+    mapping = getattr(cache, "input_to_prepared", None)
+    if mapping is None:
+        return edge_forces(evaluator, num_edges)
+    mapping = np.asarray(mapping)
+    if len(mapping) != num_edges:
+        raise RuntimeError(
+            f"Symmetrix prepared {len(mapping)} input edges, expected {num_edges}."
+        )
+    prepared = edge_forces(evaluator, len(cache.sources))
+    forces = np.zeros((num_edges, 3))
+    present = mapping >= 0
+    forces[present] = prepared[mapping[present]]
+    return forces
 
 
 def segment_virials(pair_forces, xyz, edge_offsets):

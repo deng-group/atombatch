@@ -733,3 +733,62 @@ def test_graph_level_inputs_in_atoms_info_trigger_a_new_evaluation():
 
     assert result.value == [0.0, 1.0, 1.0, 1.0]
     assert sum(size for _, size, _ in scheduler.batch_log) == 3
+
+
+def test_atoms_return_to_the_images_of_the_neighbor_cache():
+    from atombatch.backends.symmetrix import _in_cached_images
+
+    rng = np.random.default_rng(0)
+    cell = np.array([[4.0, 0.0, 0.0], [1.0, 5.0, 0.0], [0.5, 0.3, 6.0]])
+    reference = Atoms("H8", rng.random((8, 3)) @ cell, cell=cell, pbc=(1, 1, 0))
+    cache = types.SimpleNamespace(
+        reference_positions=reference.positions.copy(), cell=cell
+    )
+    source = object()
+
+    # Without image changes the structure itself is returned.
+    atoms = reference.copy()
+    atoms.positions += 0.05
+    atoms.info["source"] = source
+    assert _in_cached_images(atoms, cache) is atoms
+    assert _in_cached_images(atoms, None) is atoms
+
+    # Whole lattice vectors are removed along periodic directions only, also
+    # after a cell change, and info keeps its objects.
+    for strain in (1.0, 1.1):
+        expected = reference.copy()
+        expected.set_cell(cell * strain, scale_atoms=True)
+        moved = expected.copy()
+        moved.info["source"] = source
+        moved.positions[::2] += np.array([2, -1, 0]) @ moved.cell.array
+        aligned = _in_cached_images(moved, cache)
+        np.testing.assert_allclose(aligned.positions, expected.positions, atol=1e-12)
+        assert aligned.info["source"] is source
+    moved = reference.copy()
+    moved.positions += moved.cell[2]
+    assert _in_cached_images(moved, cache) is moved
+
+
+def test_pair_forces_are_returned_in_input_edge_order():
+    from atombatch.backends.symmetrix import (
+        _input_edges_are_prepared,
+        input_edge_forces,
+    )
+
+    forces = np.arange(12.0).reshape(4, 3)
+    calculator = types.SimpleNamespace(
+        evaluator=types.SimpleNamespace(node_forces=forces.ravel())
+    )
+    np.testing.assert_array_equal(input_edge_forces(calculator, 3), forces[:3])
+    assert _input_edges_are_prepared(calculator)
+    calculator._explicit_factorized_graph_cache = types.SimpleNamespace(
+        input_to_prepared=np.array([3, -1, 0]), sources=np.zeros(4, dtype=int)
+    )
+    np.testing.assert_array_equal(
+        input_edge_forces(calculator, 3), [forces[3], np.zeros(3), forces[0]]
+    )
+    assert not _input_edges_are_prepared(calculator)
+    with pytest.raises(RuntimeError, match="expected 2"):
+        input_edge_forces(calculator, 2)
+    calculator._explicit_factorized_graph_cache.input_to_prepared = np.arange(4)
+    assert _input_edges_are_prepared(calculator)
