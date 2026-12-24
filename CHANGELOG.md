@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.4 (2026-12-24)
+
+Corrected results of joined Symmetrix batches (issues #8 and #9), and batching through Symmetrix-XL 0.3.
 
 - Fixed wrong energies, forces, and stresses with Symmetrix-XL 0.2 after atoms moved by a whole lattice vector, for example when ASE's NEB aligns its images or positions are wrapped (issue #8). The trajectory's neighbor cache was reused although its shifts belonged to other periodic images. Atoms are now returned to the images of the cache before the edges are computed.
 - Fixed wrong stresses from repeated `TaskContext.evaluate` calls after the neighbor list of a structure changed, with Symmetrix-XL 0.2 and with 0.3 on atombatch 0.2.3 (issue #9). Symmetrix merges the edges of successive calls, and the pair forces are now mapped back to the input edges before the stress is reduced. Symmetrix's native stress reduction is used only when both edge orders agree.
