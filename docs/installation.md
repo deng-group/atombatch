@@ -33,8 +33,8 @@ The `symmetrix` extra installs the latest Symmetrix-XL release on PyPI (0.3.0), 
 
 | Symmetrix-XL | Source | Adds |
 | --- | --- | --- |
-| 0.3.0 | PyPI (`atombatch[symmetrix]`, or a CUDA wheel below) | joined batches of every model family, including MACE-POLAR-1 |
-| 0.3 with fork additions | `v0.3-deng` branch of `deng-group/symmetrix-xl` | D3 corrections in batches (with 0.3.0 such calculators are evaluated one structure at a time), MACE-POLAR-1 tensor products on Metal, MACE-POLAR-1 fine-tuning (`symmetrix.MacePolarTrainer`) |
+| 0.3.0 | PyPI (`atombatch[symmetrix]`, or a CUDA wheel below) | joined batches of every model family; the CUDA wheels abort on MACE-POLAR-1 (see below) |
+| 0.3 with fork additions | `v0.3-deng` branch of `deng-group/symmetrix-xl` | D3 corrections in batches (with 0.3.0 such calculators are evaluated one structure at a time), MACE-POLAR-1 on NVIDIA GPUs, MACE-POLAR-1 tensor products on Metal, MACE-POLAR-1 fine-tuning (`symmetrix.MacePolarTrainer`) |
 | 0.1 and 0.2 | PyPI, or the `v0.2-deng` branch | still supported; atombatch then joins standard MACE and MACE-MH-1 in its own graph |
 
 atombatch detects what the installed Symmetrix-XL provides and uses the fastest path available; results are the same on every path.
@@ -77,7 +77,9 @@ Symmetrix-XL publishes CUDA wheels per GPU architecture, for example `symmetrix-
 pip install atombatch matscipy numba symmetrix-xl-cuda12-sm89
 ```
 
-The 0.1.1 CUDA wheels load the CUDA runtime and NVRTC by their unversioned names, `libcudart.so` and `libnvrtc.so`. On a machine where an older CUDA toolkit is registered with the dynamic linker, these names resolve to that toolkit rather than to the CUDA 12 libraries installed with the wheel. Evaluation then fails with `Failed to load function: nvrtcGetCUBIN` (an NVRTC older than 11.1) or with `invalid device ordinal` from sphericart (a CUDA runtime that does not see the memory allocated by the CUDA 12 runtime). `symmetrix doctor` does not detect this. Point both names at the wheel's libraries:
+Symmetrix-XL 0.3.0 aborts on NVIDIA GPUs with `cudaErrorIllegalAddress` when it evaluates MACE-POLAR-1, also without atombatch. This was seen with MACE-POLAR-1-S on an RTX 4090, with the `symmetrix-xl-cuda12-sm89` and `symmetrix-xl-cuda13-sm89` wheels and with a build from the 0.3.0 source. Upstream's `main` branch no longer aborts (tested at `b205790`), so later releases should not be affected. Until then, for MACE-POLAR-1 on an NVIDIA GPU, build the `v0.3-deng` branch as described above, which evaluates the same structures correctly. Standard MACE is not affected.
+
+The CUDA wheels load the CUDA runtime and NVRTC by their unversioned names, `libcudart.so` and `libnvrtc.so`. On a machine where an older CUDA toolkit is registered with the dynamic linker, these names resolve to that toolkit rather than to the CUDA 12 libraries installed with the wheel. Evaluation then fails with `Failed to load function: nvrtcGetCUBIN` (an NVRTC older than 11.1; seen with the 0.1.1 wheels and, for MACE-POLAR-1, with 0.3.0) or with `invalid device ordinal` from sphericart (a CUDA runtime that does not see the memory allocated by the CUDA 12 runtime). `symmetrix doctor` does not detect this. Point both names at the wheel's libraries:
 
 ```bash
 site=$(python -c "import site; print(site.getsitepackages()[0])")/nvidia
